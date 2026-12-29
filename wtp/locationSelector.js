@@ -69,14 +69,24 @@ class LocationSelector {
         }
     };
 
+    // tests waiting for an agent, whatever their priority
+    // (Queued is the whole waiting queue; the max() only guards against partial data)
+    getLocationBacklog(loc) {
+        let metrics = loc.PendingTests;
+        return Math.max(metrics.Queued || 0, metrics.HighPriority || 0);
+    }
+
     getLocationScore(loc) {
+        let backlog = this.getLocationBacklog(loc);
+
         // no instances running, hopefully they will be spin up for our request?
+        // a backlog there means tests are already waiting for agents that do not exist
         if (this.getLocationCapacity(loc) == 0) {
-            return 1;
+            return 1 + backlog;
         }
 
         let metrics = loc.PendingTests;
-        return (metrics.HighPriority + metrics.Testing) / (metrics.Idle + metrics.Testing)
+        return (backlog + metrics.Testing) / (metrics.Idle + metrics.Testing)
     }
 
     getLocationCapacity(loc) {
