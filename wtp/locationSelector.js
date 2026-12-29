@@ -69,15 +69,37 @@ class LocationSelector {
         }
     };
 
-    // tests waiting for an agent, whatever their priority
-    // (Queued is the whole waiting queue; the max() only guards against partial data)
-    getLocationBacklog(loc) {
-        let metrics = loc.PendingTests;
-        return Math.max(metrics.Queued || 0, metrics.HighPriority || 0);
+    // WPT always sends these counters; treat anything missing or malformed as 0
+    getPendingTests(loc) {
+        const pending = (loc && loc.PendingTests) || {};
+        const num = (value) => {
+            const n = Number(value);
+            return Number.isFinite(n) && n > 0 ? n : 0;
+        };
+
+        return {
+            idle: num(pending.Idle),
+            testing: num(pending.Testing),
+            queued: Math.max(num(pending.Queued), num(pending.HighPriority)),
+            // Blocking = Testing + queued tests at or above our priority; absent in old responses
+            blocking: Number.isFinite(Number(pending.Blocking)) ? num(pending.Blocking) : null
+        };
     }
 
+    // tests that will be picked up by an agent before ours
+    getLocationBacklog(loc) {
+        const pending = this.getPendingTests(loc);
+        if (pending.blocking === null) {
+            // the whole waiting queue, whatever the priority
+            return pending.queued;
+        }
+
+        return Math.max(pending.blocking - pending.testing, 0);
+    }
+
+    // lower is better; a location without agents is ranked last by getBestLocationId, whatever its score
     getLocationScore(loc) {
-        let backlog = this.getLocationBacklog(loc);
+        const backlog = this.getLocationBacklog(loc);
 
         // no instances running, hopefully they will be spin up for our request?
         // a backlog there means tests are already waiting for agents that do not exist
@@ -85,12 +107,13 @@ class LocationSelector {
             return 1 + backlog;
         }
 
-        let metrics = loc.PendingTests;
-        return (backlog + metrics.Testing) / (metrics.Idle + metrics.Testing)
+        const pending = this.getPendingTests(loc);
+        return (backlog + pending.testing) / (pending.idle + pending.testing);
     }
 
     getLocationCapacity(loc) {
-        return loc.PendingTests.Idle + loc.PendingTests.Testing;
+        const pending = this.getPendingTests(loc);
+        return pending.idle + pending.testing;
     }
 
     getBestLocationId(locations) {
@@ -98,6 +121,14 @@ class LocationSelector {
             // if nothing to compare to, use current value
             if (!acc) {
                 return cur;
+            }
+
+            // a location with agents always wins over a location without any:
+            // a test sent there waits for agents that may never show up
+            const accHasAgents = this.getLocationCapacity(acc) > 0;
+            const curHasAgents = this.getLocationCapacity(cur) > 0;
+            if (accHasAgents !== curHasAgents) {
+                return accHasAgents ? acc : cur;
             }
 
             // if acc less loaded
@@ -176,6 +207,8 @@ class LocationSelector {
             } catch (e) {
                 if (e === E_TIMEOUT) {
                     logger.error('Locations update is taking too long', e);
+                } else {
+                    logger.error('Locations update failed', JSON.stringify(e, Object.getOwnPropertyNames(e)));
                 }
             } finally {
                 logger.info('Finished WPT locations update');
